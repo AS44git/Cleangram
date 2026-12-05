@@ -169,18 +169,67 @@
   const html0 = document.documentElement;
   let darkStyle = null, darkKey = "", lastFull = 0, sweptPath = "";
 
-  function prism(v) {
+  /** The colour Instagram's dark theme paints its background with (#0C1014), in any notation? */
+  function rgbOf(v) {
     const t = String(v).trim().toLowerCase();
-    let m = /^#([0-9a-f]{6})(ff)?$/.exec(t);
-    let c = null;
-    if (m) c = [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
-    else if ((m = /^(?:rgba?\()?\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*1(?:\.0+)?\s*)?\)?$/.exec(t))) c = [+m[1], +m[2], +m[3]];
-    if (!c) return null;
-    const near = Math.abs(c[0] - 12) <= 3 && Math.abs(c[1] - 16) <= 3 && Math.abs(c[2] - 20) <= 3;
-    if (!near) return null;
-    if (t[0] === "#") return "#000000";
-    if (t.startsWith("rgb")) return "rgb(0, 0, 0)";
-    return "0, 0, 0";
+    let m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/.exec(t);
+    if (m) return [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16), m[2] ? parseInt(m[2], 16) / 255 : 1];
+    // "12,16,20", "rgb(12, 16, 20)", "rgba(12,16,20,.9)", "rgb(12 16 20)", "rgb(12 16 20 / 90%)"
+    m = /^(?:rgba?\()?\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*[, ]\s*(\d+(?:\.\d+)?)\s*(?:[,/]\s*([\d.]+)(%)?\s*)?\)?$/.exec(t);
+    if (!m) return null;
+    let a = m[4] === undefined ? 1 : parseFloat(m[4]);
+    if (m[5]) a /= 100;
+    return [+m[1], +m[2], +m[3], a];
+  }
+
+  function nearPrism(c) {
+    return !!c && c[3] >= 0.5 && Math.abs(c[0] - 12) <= 4 && Math.abs(c[1] - 16) <= 4 && Math.abs(c[2] - 20) <= 4;
+  }
+
+  /** Black in the same notation as [v], or null if [v] isn't the dark theme's colour. */
+  function prism(v) {
+    const c = rgbOf(v);
+    if (!nearPrism(c)) return null;
+    const t = String(v).trim().toLowerCase();
+    if (t[0] === "#") return c[3] < 1 ? "#000000" + t.slice(7) : "#000000";
+    if (t.startsWith("rgb")) return c[3] < 1 ? "rgba(0, 0, 0, " + c[3] + ")" : "rgb(0, 0, 0)";
+    return t.indexOf(" ") > 0 && t.indexOf(",") < 0 ? "0 0 0" : "0, 0, 0";
+  }
+
+  /** Mark [el] (and its ::before / ::after) black where it paints the dark theme's colour. */
+  function blackenEl(el) {
+    if (!el || el.nodeType !== 1 || el === html0 || el === document.body) return;
+    const cs = getComputedStyle(el);
+    if (!el.classList.contains("cg-black") && prism(cs.backgroundColor)) el.classList.add("cg-black");
+    if (!el.classList.contains("cg-black-img") && /rgba?\(\s*1[0-6],\s*1[2-9],\s*(1[6-9]|2[0-4])/.test(cs.backgroundImage) && !/url\(/.test(cs.backgroundImage)) {
+      el.classList.add("cg-black-img");
+    }
+    for (const pseudo of ["::before", "::after"]) {
+      const ps = getComputedStyle(el, pseudo);
+      if (ps.content !== "none" && prism(ps.backgroundColor)) el.classList.add(pseudo === "::before" ? "cg-black-before" : "cg-black-after");
+    }
+  }
+
+  /**
+   * What's actually on screen: a grid of points over the viewport, every element stacked at each.
+   * Catches the bars and headers whatever they're made of or wherever they sit in the page.
+   */
+  let lastPoints = 0;
+  function blackenOnScreen() {
+    const now = Date.now();
+    if (now - lastPoints < 700) return;
+    lastPoints = now;
+    const seen = new Set();
+    const w = innerWidth, h = innerHeight;
+    for (let y = 2; y < h; y += Math.max(24, h / 30)) {
+      for (const fx of [0.03, 0.25, 0.5, 0.75, 0.97]) {
+        for (const el of document.elementsFromPoint(w * fx, y)) {
+          if (seen.has(el)) continue;
+          seen.add(el);
+          blackenEl(el);
+        }
+      }
+    }
   }
 
   function luminance(c) {
@@ -189,6 +238,13 @@
   }
 
   /** Is Instagram showing its dark theme? Told by its text colour (light text), which Cleangram never changes. */
+  let scrollTimer = 0;
+  addEventListener("scroll", () => {
+    if (!html0.hasAttribute("data-cg-dark")) return;
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(blackenOnScreen, 150);
+  }, { passive: true, capture: true });
+
   function isDark() {
     const fallback = matchMedia("(prefers-color-scheme: dark)").matches;
     if (!document.body) return fallback;
@@ -234,7 +290,9 @@
       darkStyle.textContent = decl ? ':root,body,[class*="dark-mode"],[class*="dark_mode"]{' + decl + "}" : "";
     }
 
-    // What paints the colour without a variable: on a new page all of it, then what's new.
+    // What paints the colour without a variable: what's on screen, then on a new page all of
+    // it, then what's new.
+    blackenOnScreen();
     const now = Date.now();
     const roots = newPage || now - lastFull > 4000 ? [document.body] : added.slice(0, 200);
     if (roots[0] === document.body) lastFull = now;
@@ -242,7 +300,7 @@
     for (const r of roots) {
       if (!r || !r.isConnected || !r.querySelectorAll) continue;
       for (const el of [r, ...r.querySelectorAll("div, section, main, nav, header, footer, ul, li, aside, form")]) {
-        if (++n > 4000) return;
+        if (++n > 6000) return;
         if (el.classList.contains("cg-black")) continue;
         if (prism(getComputedStyle(el).backgroundColor)) el.classList.add("cg-black");
       }

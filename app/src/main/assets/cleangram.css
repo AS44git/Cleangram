@@ -63,3 +63,5 @@ html[data-cg] { -webkit-tap-highlight-color: transparent; }
 /* True black: Instagram's dark theme is a dark blue-grey; Cleangram's is black (see blacken()). */
 html[data-cg-dark], html[data-cg-dark] body { background-color: #000 !important; }
 html[data-cg-dark] .cg-black { background-color: #000 !important; }
+html[data-cg-dark] .cg-black-img { background-image: none !important; background-color: #000 !important; }
+html[data-cg-dark] .cg-black-before::before, html[data-cg-dark] .cg-black-after::after { background-color: #000 !important; }
