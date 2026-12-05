@@ -219,7 +219,7 @@
     const now = Date.now();
     if (now - lastPoints < 700) return;
     lastPoints = now;
-    const seen = new Set();
+    const seen = new Set(), bars = new Set();
     const w = innerWidth, h = innerHeight;
     for (let y = 2; y < h; y += Math.max(24, h / 30)) {
       for (const fx of [0.03, 0.25, 0.5, 0.75, 0.97]) {
@@ -227,7 +227,21 @@
           if (seen.has(el)) continue;
           seen.add(el);
           blackenEl(el);
+          // The bar it sits in (a header, a sticky row): checked whole below.
+          for (let a = el; a && a !== document.body && a !== html0; a = a.parentElement) {
+            const pos = getComputedStyle(a).position;
+            if (pos === "fixed" || pos === "sticky") { bars.add(a); break; }
+          }
         }
+      }
+    }
+    // A bar's background is often its own layer that ignores taps (pointer-events: none), which
+    // the points above never see: every element in each bar is checked.
+    for (const bar of bars) {
+      let n = 0;
+      for (const el of bar.querySelectorAll("*")) {
+        if (++n > 600) break;
+        if (!seen.has(el)) blackenEl(el);
       }
     }
   }
@@ -294,7 +308,17 @@
     // it, then what's new.
     blackenOnScreen();
     const now = Date.now();
-    const roots = newPage || now - lastFull > 4000 ? [document.body] : added.slice(0, 200);
+    // A new page: every element, once. Otherwise every few seconds the usual blocks, and what's new.
+    if (newPage && document.body) {
+      let n = 0;
+      for (const el of document.body.getElementsByTagName("*")) {
+        if (++n > 20000) break;
+        blackenEl(el);
+      }
+      lastFull = now;
+      return;
+    }
+    const roots = now - lastFull > 4000 ? [document.body] : added.slice(0, 200);
     if (roots[0] === document.body) lastFull = now;
     let n = 0;
     for (const r of roots) {

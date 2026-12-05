@@ -647,6 +647,8 @@ class MainActivity : AppCompatActivity() {
             "flow:h.getAttribute('data-cg-flow'),info:h.getAttribute('data-cg-flowinfo'),noflow:h.hasAttribute('data-cg-noflow')," +
             "row:!!document.getElementById('cg-stories'),search:!!document.querySelector('input[placeholder*=\"Search\" i],input[aria-label*=\"Search\" i],input[type=\"search\"]')," +
             "compose:!!document.querySelector('svg[aria-label=\"New message\"]'),inputs:Array.prototype.map.call(document.querySelectorAll('input'),function(i){return i.type+':'+(i.placeholder||i.getAttribute('aria-label')||'')}).join('|')," +
+            "dark:h.hasAttribute('data-cg-dark'),top:document.elementsFromPoint(innerWidth/2,20).slice(0,8).map(function(e){" +
+            "return e.tagName.toLowerCase()+':'+getComputedStyle(e).backgroundColor.replace(/\\s/g,'')+(String(e.className).indexOf('cg-black')>=0?'*':'')}).join(' > ')," +
             "w:innerWidth,h:innerHeight})})()"
         val trayJs = "(function(){return JSON.stringify({path:location.pathname,title:document.title," +
             "pics:document.querySelectorAll('img[alt*=\"profile picture\"]').length,imgs:document.images.length," +

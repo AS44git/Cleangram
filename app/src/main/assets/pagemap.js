@@ -38,9 +38,19 @@
     }
     const r = el.getBoundingClientRect();
     const pos = cs.position === "fixed" || cs.position === "sticky" ? " " + cs.position : "";
+    const bgc = cs.backgroundColor;
+    const paint = (bgc && bgc !== "transparent" && !/,\s*0\)$/.test(bgc) ? " bg=" + bgc.replace(/\s/g, "") : "")
+      + (cs.backgroundImage !== "none" && !/url\(/.test(cs.backgroundImage) ? " bgimg=" + cs.backgroundImage.replace(/\s/g, "").slice(0, 80) : "")
+      + (cs.pointerEvents === "none" ? " pe=none" : "")
+      + (el.className && typeof el.className === "string" && /cg-black/.test(el.className) ? " [cg-black]" : "");
+    let pseudo = "";
+    for (const ps of ["::before", "::after"]) {
+      const p = getComputedStyle(el, ps);
+      if (p.content !== "none" && p.backgroundColor && !/,\s*0\)$/.test(p.backgroundColor)) pseudo += " " + ps + "bg=" + p.backgroundColor.replace(/\s/g, "");
+    }
     out.push("  ".repeat(depth) + tag + " " + attrs(el) + pos
       + " @" + Math.round(r.left) + "," + Math.round(r.top) + " " + Math.round(r.width) + "x" + Math.round(r.height)
-      + ownText(el));
+      + paint + pseudo + ownText(el));
     if (tag === "svg") return;
     for (const c of el.children) walk(c, depth + 1);
   }
