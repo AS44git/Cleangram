@@ -55,6 +55,7 @@
     if (IS_TOP) inbox();
 
     hideTabBar();
+    if (IS_TOP) blacken(pageChangedSince());
 
     // Banners and notes Cleangram leaves out, found by their words: "open the app",
     // "Instagram Lite", "You're all caught up", suggestions.
@@ -72,6 +73,19 @@
         hideAround(el, inThread);
       }
     }
+    keepPageVisible();
+  }
+
+  /** Never leave a blank page: nothing hidden may hold the page's main content. */
+  function keepPageVisible() {
+    for (const el of document.querySelectorAll(".cg-hide")) {
+      if (holdsPage(el)) el.classList.remove("cg-hide");
+    }
+  }
+
+  const PAGE = 'main, [role="main"], header';
+  function holdsPage(el) {
+    return el === document.body || el === document.documentElement || el.matches(PAGE) || !!el.querySelector(PAGE);
   }
 
   /**
@@ -84,7 +98,17 @@
       let el = a.parentElement;
       for (let i = 0; el && el !== document.body && i < 10; i++, el = el.parentElement) {
         if (el.querySelector('a[href="/"], a[href^="/direct/"]')) {
-          if (!el.classList.contains("cg-hide") && el.getBoundingClientRect().height < 120) el.classList.add("cg-hide");
+          if (el.getBoundingClientRect().height >= 120) break;
+          // The bar's own wrappers too (its border and background), up to its fixed box: else an
+          // empty strip with a line stays above Cleangram's bar.
+          let box = el;
+          for (let up = 0; up < 4 && box.parentElement && box.parentElement !== document.body; up++) {
+            const p = box.parentElement;
+            if (p.childElementCount !== 1 || holdsPage(p) || p.getBoundingClientRect().height >= 140) break;
+            box = p;
+            if (getComputedStyle(p).position === "fixed") break;
+          }
+          if (!box.classList.contains("cg-hide")) box.classList.add("cg-hide");
           break;
         }
       }
@@ -118,20 +142,111 @@
     for (let x = el, i = 0; x && x !== document.body && i < 10; i++, x = x.parentElement) {
       const role = x.getAttribute("role");
       const pos = getComputedStyle(x).position;
-      if (pos === "fixed" || pos === "sticky" || role === "dialog" || role === "banner" || x.tagName === "SECTION") {
-        target = x;
-        break;
-      }
+      if (holdsPage(x)) break;   // the page itself (Instagram wraps whole pages in a <section>)
+      if (pos === "fixed" || pos === "sticky" || role === "dialog" || role === "banner") { target = x; break; }
+      if (x.tagName === "SECTION" && x.getBoundingClientRect().height < innerHeight * 0.5) { target = x; break; }
     }
     if (!target && floatingOnly) return;
     if (!target) {
       target = el;
       for (let i = 0; i < 3 && target.parentElement && target.parentElement !== document.body; i++) {
-        target = target.parentElement;
+        const up = target.parentElement;
+        if (holdsPage(up)) break;
+        target = up;
         if (target.getBoundingClientRect().height > 260) { target = target.firstElementChild || target; break; }
       }
     }
-    if (target && target !== document.body && target !== document.documentElement) target.classList.add("cg-hide");
+    if (target && !holdsPage(target)) target.classList.add("cg-hide");
+  }
+
+  // --- true black ---------------------------------------------------------------------------
+  //
+  // Instagram's dark mode is a dark blue-grey (#0C1014), not black. Its colours are CSS variables
+  // ("12,16,20", "#0c1014"...): every variable holding that colour is set to black, in the same
+  // form. Anything that paints it some other way gets black as it appears. Raised surfaces
+  // (search box, message bubbles, sheets) keep their greys. Light mode is left alone.
+
+  const html0 = document.documentElement;
+  let darkStyle = null, darkKey = "", lastFull = 0, sweptPath = "";
+
+  function prism(v) {
+    const t = String(v).trim().toLowerCase();
+    let m = /^#([0-9a-f]{6})(ff)?$/.exec(t);
+    let c = null;
+    if (m) c = [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];
+    else if ((m = /^(?:rgba?\()?\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*1(?:\.0+)?\s*)?\)?$/.exec(t))) c = [+m[1], +m[2], +m[3]];
+    if (!c) return null;
+    const near = Math.abs(c[0] - 12) <= 3 && Math.abs(c[1] - 16) <= 3 && Math.abs(c[2] - 20) <= 3;
+    if (!near) return null;
+    if (t[0] === "#") return "#000000";
+    if (t.startsWith("rgb")) return "rgb(0, 0, 0)";
+    return "0, 0, 0";
+  }
+
+  function luminance(c) {
+    const m = /(\d+),\s*(\d+),\s*(\d+)/.exec(c || "");
+    return m ? (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) : 255;
+  }
+
+  /** Is Instagram showing its dark theme? Told by its text colour (light text), which Cleangram never changes. */
+  function isDark() {
+    const fallback = matchMedia("(prefers-color-scheme: dark)").matches;
+    if (!document.body) return fallback;
+    const ink = getComputedStyle(document.body).color;
+    if (!ink) return fallback;
+    return luminance(ink) > 150;
+  }
+
+  function pageChangedSince() {
+    const changed = location.pathname !== sweptPath;
+    sweptPath = location.pathname;
+    return changed;
+  }
+
+  function blacken(newPage) {
+    const dark = isDark();
+    if (dark !== html0.hasAttribute("data-cg-dark")) html0.toggleAttribute("data-cg-dark", dark);
+    if (!dark) { if (darkStyle) { darkStyle.textContent = ""; darkKey = ""; } return; }
+
+    // The variables, wherever Instagram's theme puts them.
+    const sources = [html0, document.body];
+    const themed = document.querySelector('[class*="dark-mode"], [class*="dark_mode"]');
+    if (themed) sources.push(themed);
+    const found = new Map();
+    for (const el of sources) {
+      const cs = getComputedStyle(el);
+      for (let i = 0; i < cs.length; i++) {
+        const name = cs[i];
+        if (name.charCodeAt(0) !== 45 || name.charCodeAt(1) !== 45 || found.has(name)) continue;
+        const b = prism(cs.getPropertyValue(name));
+        if (b) found.set(name, b);
+      }
+    }
+    const key = Array.from(found.keys()).sort().join(",");
+    if (key !== darkKey) {
+      darkKey = key;
+      if (!darkStyle || !darkStyle.isConnected) {
+        darkStyle = document.createElement("style");
+        darkStyle.id = "cg-black";
+        (document.head || html0).appendChild(darkStyle);
+      }
+      const decl = Array.from(found, ([n, v]) => n + ":" + v + " !important").join(";");
+      darkStyle.textContent = decl ? ':root,body,[class*="dark-mode"],[class*="dark_mode"]{' + decl + "}" : "";
+    }
+
+    // What paints the colour without a variable: on a new page all of it, then what's new.
+    const now = Date.now();
+    const roots = newPage || now - lastFull > 4000 ? [document.body] : added.slice(0, 200);
+    if (roots[0] === document.body) lastFull = now;
+    let n = 0;
+    for (const r of roots) {
+      if (!r || !r.isConnected || !r.querySelectorAll) continue;
+      for (const el of [r, ...r.querySelectorAll("div, section, main, nav, header, footer, ul, li, aside, form")]) {
+        if (++n > 4000) return;
+        if (el.classList.contains("cg-black")) continue;
+        if (prism(getComputedStyle(el).backgroundColor)) el.classList.add("cg-black");
+      }
+    }
   }
 
   // --- the inbox: laid out like the app ------------------------------------------------------
@@ -558,11 +673,16 @@
     if (queued) return;
     queued = true;
     const wait = Math.max(0, 200 - (Date.now() - last));
-    setTimeout(() => requestAnimationFrame(() => {
+    // When the page has a moment (not mid-scroll or mid-animation), at most 300 ms later.
+    const run = () => {
       queued = false;
       last = Date.now();
       try { sweep(); } catch (e) { /* never break the page */ }
-    }), wait);
+    };
+    setTimeout(() => {
+      if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 300 });
+      else requestAnimationFrame(run);
+    }, wait);
   }
 
   const NAV_LINK = 'a[href="/explore/"], a[href="/reels/"]';

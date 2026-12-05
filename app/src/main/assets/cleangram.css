@@ -35,7 +35,7 @@ html[data-cg] { -webkit-tap-highlight-color: transparent; }
   overscroll-behavior-x: contain; scrollbar-width: none;
 }
 @media (prefers-color-scheme: dark) {
-  #cg-stories { --cg-bg: #0c1014; --cg-text: #f5f5f5; --cg-dim: #a8a8a8; --cg-seen: #3a3e44; --cg-blank: #262a2f; }
+  #cg-stories { --cg-bg: #000; --cg-text: #f5f5f5; --cg-dim: #a8a8a8; --cg-seen: #3a3e44; --cg-blank: #262a2f; }
 }
 #cg-stories::-webkit-scrollbar { display: none; }
 .cg-story { position: relative; flex: none; width: 105px; display: flex; flex-direction: column;
@@ -59,3 +59,7 @@ html[data-cg] { -webkit-tap-highlight-color: transparent; }
 .cg-name { margin-top: 4px; max-width: 98px; font-size: 13px; line-height: 17px; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; text-align: center; }
 .cg-seen .cg-name { color: var(--cg-dim); }
+
+/* True black: Instagram's dark theme is a dark blue-grey; Cleangram's is black (see blacken()). */
+html[data-cg-dark], html[data-cg-dark] body { background-color: #000 !important; }
+html[data-cg-dark] .cg-black { background-color: #000 !important; }

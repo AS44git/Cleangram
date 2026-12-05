@@ -7,6 +7,9 @@ Instagram's own website, full screen, as an Android app — with no feed, no Ree
 - A post or reel someone sends you in a DM still opens.
 - Its own bottom bar: Home, Search, New post, Messages, Profile.
 - Photo/video uploads, downloads, dark mode, the back button: like an app.
+- **True black** dark mode: Instagram's dark blue-grey background becomes pure black.
+- **Tabs like the app's:** Messages and Profile are two pages kept open side by side, so switching
+  is instant and each stays where you left it. Tap a tab again to go back to its start or the top.
 
 Nothing about your account changes: every request is made by Instagram's website code, as in
 any browser. The app only watches which page is open and adds a stylesheet

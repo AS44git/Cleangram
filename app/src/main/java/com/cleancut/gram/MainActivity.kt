@@ -60,15 +60,25 @@ import java.util.Locale
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var root: FrameLayout
-    private lateinit var web: WebView
+    private lateinit var pages: FrameLayout
     private lateinit var tray: WebView
+
+    // One page per tab, both kept alive, like the app's tabs: switching is instant and each
+    // keeps its place. Profile's page is made once your profile name is known.
+    private val views = HashMap<Tab, WebView>()
+    private val tabOf = HashMap<WebView, Tab>()
+    private var current = Tab.MESSAGES
+    private val web: WebView get() = views.getValue(current)
+    private val messages: WebView get() = views.getValue(Tab.MESSAGES)
+    private val routes = HashMap<WebView, Route>()
+    private val paths = HashMap<WebView, String>()
     private lateinit var refresh: SwipeRefreshLayout
     private lateinit var progress: LinearProgressIndicator
     private lateinit var splash: View
     private lateinit var bar: TabBar
 
-    private var route = Route.OTHER
-    private var path = "/"
+    private val route: Route get() = routes[web] ?: Route.OTHER
+    private val path: String get() = paths[web] ?: "/"
     private var fileCallback: ValueCallback<Array<Uri>>? = null
     private var pendingPermission: PermissionRequest? = null
     private var fullscreen: View? = null
@@ -115,7 +125,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        web = WebView(this)
+        pages = FrameLayout(this).apply { setBackgroundColor(getColor(R.color.bg)) }
+        addPage(Tab.MESSAGES)
         // Instagram's Home page, read for its Stories row: full size (so it lays out like a phone's)
         // but underneath everything, never seen or touched.
         tray = WebView(this).apply {
@@ -124,7 +135,7 @@ class MainActivity : AppCompatActivity() {
             setOnTouchListener { _, _ -> true }
         }
         refresh = SwipeRefreshLayout(this).apply {
-            addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(pages, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             setColorSchemeColors(getColor(R.color.accent))
             setProgressBackgroundColorSchemeColor(getColor(R.color.bar))
             setOnChildScrollUpCallback { _, _ -> route != Route.PROFILE || web.scrollY > 0 }
@@ -182,28 +193,68 @@ class MainActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = !night
         }
 
-        configure(web)
         configure(tray)
-        web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
-        setUpMain()
         setUpTray()
+        bar.select(Tab.MESSAGES)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
                     fullscreen != null -> web.webChromeClient?.onHideCustomView()
                     web.canGoBack() -> web.goBack()
+                    current != Tab.MESSAGES -> switchTo(Tab.MESSAGES)
                     else -> moveTaskToBack(true)
                 }
             }
         })
 
         val link = intent?.data?.takeIf { Routes.isInstagram(it.host) }?.toString()
-        if (savedInstanceState != null && web.restoreState(savedInstanceState) != null) {
+        if (savedInstanceState != null && messages.restoreState(savedInstanceState) != null) {
             hideSplash()
         } else {
-            web.loadUrl(link ?: Routes.ORIGIN + Routes.INBOX)
+            messages.loadUrl(link ?: Routes.ORIGIN + Routes.INBOX)
         }
+    }
+
+    /** A tab's page: made, set up and added (hidden unless it's the current tab). */
+    private fun addPage(tab: Tab): WebView {
+        views[tab]?.let { return it }
+        val w = WebView(this)
+        views[tab] = w
+        tabOf[w] = tab
+        configure(w)
+        // Smooth scrolling: draw a little beyond the screen ahead of time (main pages only).
+        w.settings.offscreenPreRaster = true
+        w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true)
+        w.visibility = if (tab == current) View.VISIBLE else View.INVISIBLE
+        pages.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setUpMain(w)
+        return w
+    }
+
+    /** Show a tab's page: instant, no reload; the other page stays where it was, underneath. */
+    private fun switchTo(tab: Tab) {
+        if (tab == current && views[tab]?.visibility == View.VISIBLE) return
+        val from = views[current]
+        val to = views[tab] ?: return
+        current = tab
+        bar.select(tab)
+        to.bringToFront()
+        to.alpha = 0f
+        to.visibility = View.VISIBLE
+        to.animate().alpha(1f).setDuration(90).withEndAction {
+            if (from != null && from !== to && current == tab) from.visibility = View.INVISIBLE
+        }.start()
+        progress.visibility = View.GONE
+        refresh.isRefreshing = false
+        if (tab == Tab.MESSAGES && route == Route.INBOX) { pushStories(); freshenTray() }
+    }
+
+    /** Profile's page, loaded ahead of time so the tab opens instantly. */
+    private fun preloadProfile() {
+        val me = prefs.getString("me", null) ?: return
+        if (views[Tab.PROFILE] != null) return
+        addPage(Tab.PROFILE).loadUrl(Routes.ORIGIN + "/$me/")
     }
 
     /** Both views: a plain mobile Chrome to Instagram, its own dark theme, logged in alike. */
@@ -234,11 +285,12 @@ class MainActivity : AppCompatActivity() {
         w.setBackgroundColor(getColor(R.color.bg))
     }
 
-    private fun setUpMain() {
+    private fun setUpMain(web: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             val origins = setOf(Routes.ORIGIN, "https://instagram.com")
             WebViewCompat.addDocumentStartJavaScript(web, pageScript, origins)
         }
+        val isMessages = tabOf[web] == Tab.MESSAGES
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -247,34 +299,39 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                loadStarted = SystemClock.elapsedRealtime()
+                if (view === this@MainActivity.web) loadStarted = SystemClock.elapsedRealtime()
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     view.evaluateJavascript(pageScript, null)
                 }
-                onAddress(url)
+                onAddress(view, url)
             }
 
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 // The page has painted: lift the splash a moment later, once it's settled.
-                view.postDelayed({ hideSplash() }, 250)
+                if (isMessages) view.postDelayed({ hideSplash() }, 250)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                refresh.isRefreshing = false
-                progress.visibility = View.GONE
+                if (view === this@MainActivity.web) {
+                    refresh.isRefreshing = false
+                    progress.visibility = View.GONE
+                }
+                if (!isMessages) return
                 hideSplash()
                 learnProfile()
                 pushStories()
                 if (trayLoaded == 0L) view.postDelayed({ loadTray() }, 700)
+                view.postDelayed({ preloadProfile() }, 2500)
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                onAddress(url)   // also Instagram's in-page navigations (history.pushState)
+                onAddress(view, url)   // also Instagram's in-page navigations (history.pushState)
             }
         }
 
         web.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (view !== this@MainActivity.web) return
                 // Only for loads that take a while: quick ones shouldn't flicker a bar.
                 val slow = SystemClock.elapsedRealtime() - loadStarted > 450
                 progress.visibility = if (newProgress in 1..95 && slow) View.VISIBLE else View.GONE
@@ -408,39 +465,33 @@ class MainActivity : AppCompatActivity() {
     /** The row's data, to the inbox page (it draws the row itself). */
     private fun pushStories() {
         val json = stories ?: return
+        val web = views[Tab.MESSAGES] ?: return
         web.evaluateJavascript("document.documentElement.setAttribute('data-cg-stories',${JSONObject.quote(json)})", null)
     }
 
     // --- pages -------------------------------------------------------------------------------
 
-    /** Every address change, full loads and in-page ones alike. */
-    private fun onAddress(url: String?) {
+    /** Every address change in a tab's page, full loads and in-page ones alike. */
+    private fun onAddress(web: WebView, url: String?) {
         val r = Routes.classify(url)
         if (r == Route.OUTSIDE || url?.startsWith("about:") == true) return
         val redirect = Routes.redirectFor(r)
         if (redirect != null && allowRedirect()) {
-            go(redirect)
+            go(web, redirect)
             if (r == Route.REELS) toast("Reels are off")
             return
         }
-        route = r
-        path = url?.let { Uri.parse(it).path } ?: "/"
+        routes[web] = r
+        paths[web] = url?.let { Uri.parse(it).path } ?: "/"
         web.evaluateJavascript("document.documentElement.setAttribute('data-cg-route','${r.css}')", null)
         prefs.getString("me", null)?.let { me ->
             web.evaluateJavascript("document.documentElement.setAttribute('data-cg-me',${JSONObject.quote(me)})", null)
         }
-        if (prefs.getString("me", null) == null) web.postDelayed({ learnProfile() }, 1200)
+        if (prefs.getString("me", null) == null && web === views[Tab.MESSAGES]) web.postDelayed({ learnProfile() }, 1200)
         if (prefs.getBoolean("noflow", false)) {
             web.evaluateJavascript("document.documentElement.setAttribute('data-cg-noflow','1')", null)
         }
-        if (r == Route.INBOX) { pushStories(); freshenTray() }
-        bar.select(
-            when (r) {
-                Route.INBOX -> Tab.MESSAGES
-                Route.PROFILE -> if (Routes.profileName(path) == prefs.getString("me", null)) Tab.PROFILE else null
-                else -> null
-            },
-        )
+        if (r == Route.INBOX && web === views[Tab.MESSAGES]) { pushStories(); freshenTray() }
     }
 
     /** Never bounce between two pages forever: at most 4 redirects in 3 seconds. */
@@ -475,7 +526,7 @@ class MainActivity : AppCompatActivity() {
      * Go to a page the way a tap would: by clicking Instagram's own link to it if the page has
      * one (instant, no reload), otherwise by loading it.
      */
-    private fun go(target: String) {
+    private fun go(web: WebView, target: String) {
         val js = """
             (function(h){
               var a = Array.prototype.find.call(document.querySelectorAll('a[href]'), function(x){ return x.getAttribute('href') === h; });
@@ -505,28 +556,55 @@ class MainActivity : AppCompatActivity() {
               return "";
             })()
         """.trimIndent()
-        web.evaluateJavascript(js) { value ->
+        messages.evaluateJavascript(js) { value ->
             val href = runCatching { JSONTokener(value).nextValue() as String }.getOrNull()
             val name = Routes.profileName(href) ?: return@evaluateJavascript
-            if (prefs.getString("me", null) == null) prefs.edit().putString("me", name).apply()
+            if (prefs.getString("me", null) == null) {
+                prefs.edit().putString("me", name).apply()
+                messages.postDelayed({ preloadProfile() }, 1500)
+            }
         }
     }
 
     // --- the tab bar -------------------------------------------------------------------------
 
+    /**
+     * A tab tapped: its page comes up as you left it. Tapped again while showing: back to the
+     * tab's own page (your messages, your profile), or to the top if you're already there.
+     */
     private fun onTab(tab: Tab) {
+        val again = tab == current
         when (tab) {
-            Tab.MESSAGES -> go(Routes.INBOX)
+            Tab.MESSAGES -> {
+                switchTo(Tab.MESSAGES)
+                if (again) { if (path.trimEnd('/') == Routes.INBOX.trimEnd('/')) toTop(messages) else go(messages, Routes.INBOX) }
+            }
             Tab.PROFILE -> {
                 val me = prefs.getString("me", null)
-                if (me != null) go("/$me/") else {
+                if (me == null) {
                     learnProfile()
-                    web.postDelayed({
-                        prefs.getString("me", null)?.let { go("/$it/") } ?: toast("Open Messages first, then Profile")
+                    messages.postDelayed({
+                        if (prefs.getString("me", null) != null) onTab(Tab.PROFILE)
+                        else { bar.select(current); toast("Open Messages first, then Profile") }
                     }, 500)
+                    return
                 }
+                val fresh = views[Tab.PROFILE] == null
+                val page = addPage(Tab.PROFILE)
+                if (fresh) page.loadUrl(Routes.ORIGIN + "/$me/")
+                switchTo(Tab.PROFILE)
+                if (again) { if (Routes.profileName(paths[page]) == me) toTop(page) else go(page, "/$me/") }
             }
         }
+    }
+
+    /** Scroll a page (and whatever scrolls inside it) smoothly back to the top. */
+    private fun toTop(page: WebView) {
+        page.evaluateJavascript(
+            "(function(){var s=[document.scrollingElement];document.querySelectorAll('div,main,section,ul').forEach(function(e){" +
+                "if(e.scrollTop>0&&e.scrollHeight>e.clientHeight)s.push(e)});s.forEach(function(e){if(e)e.scrollTo({top:0,behavior:'smooth'})})})()",
+            null,
+        )
     }
 
     private fun onTabLongPress(tab: Tab): Boolean {
@@ -550,11 +628,11 @@ class MainActivity : AppCompatActivity() {
                     2 -> savePageMap(tray, "home")
                     3 -> {
                         prefs.edit().putBoolean("noflow", !noflow).apply()
-                        web.evaluateJavascript(
+                        messages.evaluateJavascript(
                             if (noflow) "document.documentElement.removeAttribute('data-cg-noflow')"
                             else "document.documentElement.setAttribute('data-cg-noflow','1')", null)
                     }
-                    4 -> { web.reload(); loadTray() }
+                    4 -> { views.values.forEach { it.reload() }; loadTray() }
                     5 -> web.url?.let { openOutside(Uri.parse(it)) }
                     6 -> { prefs.edit().remove("me").apply(); toast("Forgotten") }
                 }
@@ -574,7 +652,7 @@ class MainActivity : AppCompatActivity() {
             "pics:document.querySelectorAll('img[alt*=\"profile picture\"]').length,imgs:document.images.length," +
             "canvases:document.querySelectorAll('canvas').length,login:!!document.querySelector('input[name=\"username\"]')," +
             "text:document.body?document.body.innerText.length:0})})()"
-        web.evaluateJavascript(mainJs) { m ->
+        messages.evaluateJavascript(mainJs) { m ->
             tray.evaluateJavascript(trayJs) { t ->
                 val text = buildString {
                     append("Cleangram ").append(packageManager.getPackageInfo(packageName, 0).versionName).append("\n\n")
@@ -626,12 +704,12 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val data = intent.data
-        if (data != null && Routes.isInstagram(data.host)) web.loadUrl(data.toString())
+        if (data != null && Routes.isInstagram(data.host)) { switchTo(Tab.MESSAGES); messages.loadUrl(data.toString()) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        web.saveState(outState)
+        views[Tab.MESSAGES]?.saveState(outState)
     }
 
     override fun onPause() {
